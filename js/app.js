@@ -16,6 +16,9 @@
     categoriaAtiva: "Todos",
     promocoes: null,
     cupom: null,           // cupom aplicado no checkout
+    loja: null,            // configurações da loja (horário, WhatsApp, taxas) vindas do banco
+    bairros: null,         // bairros e taxas vindos do banco
+    lojaStatus: null,
     modal: {
       produto: null,
       complementosSelecionados: new Set(), // usado no tipo "montavel"
@@ -76,7 +79,7 @@
   }
 
   function buildWhatsAppLink(text) {
-    return `https://wa.me/${CONFIG.WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
+    return `https://wa.me/${numeroWhats()}?text=${encodeURIComponent(text)}`;
   }
 
   /* ---------------------------------------------------------
@@ -666,42 +669,212 @@
   }
 
   /* ---------------------------------------------------------
+   * LOJA: horário de funcionamento, "loja fechada", WhatsApp (editáveis no painel)
+   * --------------------------------------------------------- */
+  // <loja-horario>
+  const DIAS_NOME = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+  const DIAS_CURTO = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
+  function paraMinutos(hhmm) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || ""));
+    if (!m) return null;
+    const h = Number(m[1]), min = Number(m[2]);
+    return h > 23 || min > 59 ? null : h * 60 + min;
+  }
+  function horaCurta(hhmm) {
+    const m = paraMinutos(hhmm);
+    if (m === null) return "";
+    const min = m % 60;
+    return Math.floor(m / 60) + "h" + (min ? String(min).padStart(2, "0") : "");
+  }
+  const entradaDoDia = (horarios, dia) => (Array.isArray(horarios) ? horarios : []).find((h) => Number(h.dia) === dia) || null;
+
+  function intervaloDoDia(h) {
+    if (!h || !h.aberto) return null;
+    const a = paraMinutos(h.abre), f = paraMinutos(h.fecha);
+    return a === null || f === null ? null : { a, f };
+  }
+
+  // agora = { dia: 0 (domingo) a 6, minutos: 0 a 1439 }, no horário de Brasília
+  function statusLoja(loja, agora) {
+    const padrao = "Estamos fechados no momento.";
+    if (!loja) return { aberta: true, motivo: null, mensagem: "" };
+    const personalizada = String(loja.mensagem_fechada || "").trim();
+    if (loja.fechada_manual) return { aberta: false, motivo: "manual", mensagem: personalizada || padrao };
+    if (!loja.usar_horarios) return { aberta: true, motivo: null, mensagem: "" };
+
+    const hoje = intervaloDoDia(entradaDoDia(loja.horarios, agora.dia));
+    const ontem = intervaloDoDia(entradaDoDia(loja.horarios, (agora.dia + 6) % 7));
+    let aberta = false;
+    if (hoje) {
+      if (hoje.a === hoje.f) aberta = true;                                   // mesmo horário: aberto o dia todo
+      else if (hoje.a < hoje.f) aberta = agora.minutos >= hoje.a && agora.minutos < hoje.f;
+      else aberta = agora.minutos >= hoje.a;                                  // vira a noite: a parte de hoje
+    }
+    if (!aberta && ontem && ontem.a > ontem.f) aberta = agora.minutos < ontem.f; // vira a noite: a parte de ontem
+    if (aberta) return { aberta: true, motivo: null, mensagem: "" };
+
+    let proxima = "";
+    for (let k = 0; k <= 7 && !proxima; k++) {
+      const dia = (agora.dia + k) % 7;
+      const iv = intervaloDoDia(entradaDoDia(loja.horarios, dia));
+      if (!iv) continue;
+      if (k === 0 && iv.a <= agora.minutos) continue;
+      const hora = horaCurta(iv.a === iv.f ? "00:00" : entradaDoDia(loja.horarios, dia).abre);
+      proxima = k === 0 ? "hoje às " + hora : k === 1 ? "amanhã às " + hora : DIAS_NOME[dia] + " às " + hora;
+    }
+    return { aberta: false, motivo: "horario", mensagem: (personalizada || padrao) + (proxima ? " Abrimos " + proxima + "." : "") };
+  }
+
+  // "Seg a Sex: 12h às 22h · Sáb e Dom: 12h às 23h"
+  function resumoHorarios(horarios) {
+    const ordem = [1, 2, 3, 4, 5, 6, 0];
+    const chave = (h) => (h && h.aberto && intervaloDoDia(h) ? horaCurta(h.abre) + " às " + horaCurta(h.fecha) : "fechado");
+    const segmentos = [];
+    ordem.forEach((dia) => {
+      const k = chave(entradaDoDia(horarios, dia));
+      const ultimo = segmentos[segmentos.length - 1];
+      if (ultimo && ultimo.k === k) ultimo.dias.push(dia);
+      else segmentos.push({ k, dias: [dia] });
+    });
+    if (segmentos.length === 1) return segmentos[0].k === "fechado" ? "" : "Todos os dias: " + segmentos[0].k;
+    const nomeDias = (d) => (d.length === 1 ? DIAS_CURTO[d[0]] : d.length === 2 ? DIAS_CURTO[d[0]] + " e " + DIAS_CURTO[d[1]] : DIAS_CURTO[d[0]] + " a " + DIAS_CURTO[d[d.length - 1]]);
+    return segmentos.map((s) => nomeDias(s.dias) + ": " + s.k).join(" · ");
+  }
+  // </loja-horario>
+
+  // Dia da semana e hora em Brasília, não importa a hora do aparelho do cliente
+  function agoraBR() {
+    const partes = new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", weekday: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+    const p = (t) => (partes.find((x) => x.type === t) || {}).value;
+    const dia = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].indexOf(String(p("weekday")).toLowerCase());
+    return { dia: dia < 0 ? 0 : dia, minutos: Number(p("hour")) * 60 + Number(p("minute")) };
+  }
+
+  const numeroWhats = () => {
+    const digitos = state.loja && state.loja.whatsapp ? String(state.loja.whatsapp).replace(/\D/g, "") : "";
+    return digitos.length >= 10 ? digitos : CONFIG.WHATSAPP_NUMBER;
+  };
+  const lojaBloqueada = () => !!(state.lojaStatus && !state.lojaStatus.aberta && state.loja && state.loja.modo_fechado !== "avisar");
+
+  let rotuloOriginalCheckout = null;
+  function atualizarBotaoCheckout() {
+    const botao = $("#btnIrCheckout");
+    if (!botao) return;
+    if (rotuloOriginalCheckout === null) rotuloOriginalCheckout = botao.textContent;
+    const fechada = lojaBloqueada();
+    botao.disabled = state.cart.length === 0 || fechada;
+    botao.textContent = fechada ? "Loja fechada" : rotuloOriginalCheckout;
+  }
+
+  function atualizarEstadoLoja() {
+    state.lojaStatus = statusLoja(state.loja, agoraBR());
+    const faixa = $("#bannerLoja");
+    if (faixa) {
+      faixa.hidden = state.lojaStatus.aberta;
+      faixa.textContent = state.lojaStatus.aberta ? "" : "🔴 " + state.lojaStatus.mensagem + (lojaBloqueada() ? " No momento não estamos recebendo pedidos." : "");
+    }
+    atualizarBotaoCheckout();
+  }
+
+  function atualizarLinksWhats() {
+    const link = buildWhatsAppLink("Olá! Vim pelo site e gostaria de saber mais sobre a Tiburcio Açaí 🍇");
+    $("#whatsFloat").href = link;
+    $("#footerWhatsLink").href = link;
+  }
+
+  function aplicarLoja() {
+    atualizarLinksWhats();
+    const info = $(".info-entrega");
+    const textoTaxas = state.loja && String(state.loja.texto_taxas || "").trim();
+    if (info && textoTaxas) info.textContent = textoTaxas;
+    const horario = $("#footerHorario");
+    if (horario && state.loja && state.loja.usar_horarios) {
+      const resumo = resumoHorarios(state.loja.horarios);
+      if (resumo) horario.textContent = resumo;
+    }
+    atualizarEstadoLoja();
+  }
+
+  async function carregarLoja() {
+    const cab = { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` };
+    try {
+      const [rl, rb] = await Promise.all([
+        fetch(`${SUPABASE_URL}/rest/v1/configuracoes?select=*`, { headers: cab, cache: "no-store" }),
+        fetch(`${SUPABASE_URL}/rest/v1/bairros?select=*&order=ordem.asc`, { headers: cab, cache: "no-store" }),
+      ]);
+      if (rl.ok) { const l = await rl.json(); state.loja = Array.isArray(l) && l[0] ? l[0] : null; }
+      if (rb.ok) {
+        const b = await rb.json();
+        const ativos = (Array.isArray(b) ? b : []).filter((x) => x.ativo !== false).sort((x, y) => (x.ordem || 0) - (y.ordem || 0));
+        state.bairros = ativos.length ? ativos : null;
+      }
+    } catch (e) { /* sem banco: fica com o que está no config.js (loja sempre aberta) */ }
+    renderBairros();
+    aplicarLoja();
+  }
+
+  /* ---------------------------------------------------------
    * RENDER: BAIRROS (seção + select do checkout)
    * --------------------------------------------------------- */
   function renderBairros() {
     const lista = $("#listaBairros");
-    lista.innerHTML = CONFIG.BAIRROS_REGIAO5.map(
-      (nome) => `<li>${nome} <span class="taxa">Grátis</span></li>`
-    ).join("");
+    const bairros = listaBairros();
+    lista.innerHTML = bairros.filter((b) => b.taxa === 0).map((b) => `<li>${esc(b.nome)} <span class="taxa">Grátis</span></li>`).join("");
 
     const select = $("#campoBairro");
+    const escolhido = select.value;
+    select.innerHTML = '<option value="">Selecione seu bairro</option>';
 
-    function criarGrupo(label, nomes, taxaTexto) {
-      const grupo = document.createElement("optgroup");
-      grupo.label = `${label} — ${taxaTexto}`;
-      nomes.forEach((nome) => {
+    // agrupa na ordem em que aparecem (o grupo é só o título da lista no seletor)
+    const grupos = [];
+    bairros.forEach((b) => {
+      const nomeGrupo = b.grupo || (b.taxa === 0 ? "Entrega grátis" : "Taxa de " + formatBRL(b.taxa));
+      let g = grupos.find((x) => x.nome === nomeGrupo);
+      if (!g) grupos.push((g = { nome: nomeGrupo, itens: [] }));
+      g.itens.push(b);
+    });
+    const rotuloTaxa = (t) => (t === 0 ? "grátis" : formatBRL(t));
+    grupos.forEach((g) => {
+      const uniforme = g.itens.every((b) => b.taxa === g.itens[0].taxa);
+      const og = document.createElement("optgroup");
+      og.label = `${g.nome} — ${uniforme ? rotuloTaxa(g.itens[0].taxa) : "taxas variadas"}`;
+      g.itens.forEach((b) => {
         const opt = document.createElement("option");
-        opt.value = nome;
-        opt.textContent = nome;
-        grupo.appendChild(opt);
+        opt.value = b.nome;
+        opt.textContent = uniforme ? b.nome : `${b.nome} (${rotuloTaxa(b.taxa)})`;
+        og.appendChild(opt);
       });
-      select.appendChild(grupo);
+      select.appendChild(og);
+    });
+
+    if (aceitaOutros()) {
+      const optOutro = document.createElement("option");
+      optOutro.value = "__outro__";
+      optOutro.textContent = `Meu bairro não está na lista — taxa ${formatBRL(taxaOutros())}`;
+      select.appendChild(optOutro);
     }
-
-    criarGrupo("Região 5", CONFIG.BAIRROS_REGIAO5, "grátis");
-    criarGrupo("Regiões próximas (Itaparica/Jockey)", CONFIG.BAIRROS_PROXIMOS, formatBRL(CONFIG.ENTREGA.taxaProxima));
-    criarGrupo("Outras regiões", CONFIG.BAIRROS_DISTANTES, formatBRL(CONFIG.ENTREGA.taxaDistante));
-
-    const optOutro = document.createElement("option");
-    optOutro.value = "__outro__";
-    optOutro.textContent = `Meu bairro não está na lista — taxa ${formatBRL(CONFIG.ENTREGA.taxaDistante)}`;
-    select.appendChild(optOutro);
+    if (escolhido && [...select.options].some((o) => o.value === escolhido)) select.value = escolhido;
   }
 
+  // Lista de bairros: a do banco (editável no painel) ou, se o banco não responder, a do config.js
+  function listaBairros() {
+    if (state.bairros && state.bairros.length) {
+      return state.bairros.map((b) => ({ nome: b.nome, taxa: Number(b.taxa), grupo: b.grupo || "" }));
+    }
+    const e = CONFIG.ENTREGA;
+    return []
+      .concat(CONFIG.BAIRROS_REGIAO5.map((nome) => ({ nome, taxa: e.taxaRegiao5, grupo: "Região 5" })))
+      .concat(CONFIG.BAIRROS_PROXIMOS.map((nome) => ({ nome, taxa: e.taxaProxima, grupo: "Regiões próximas (Itaparica/Jockey)" })))
+      .concat(CONFIG.BAIRROS_DISTANTES.map((nome) => ({ nome, taxa: e.taxaDistante, grupo: "Outras regiões" })));
+  }
+  const taxaOutros = () =>
+    state.loja && state.loja.taxa_outros !== null && state.loja.taxa_outros !== undefined ? Number(state.loja.taxa_outros) : CONFIG.ENTREGA.taxaDistante;
+  const aceitaOutros = () => !(state.loja && state.loja.aceita_outros === false);
+
   function taxaDoBairro(nome) {
-    if (CONFIG.BAIRROS_REGIAO5.includes(nome)) return CONFIG.ENTREGA.taxaRegiao5;
-    if (CONFIG.BAIRROS_PROXIMOS.includes(nome)) return CONFIG.ENTREGA.taxaProxima;
-    return CONFIG.ENTREGA.taxaDistante;
+    const b = listaBairros().find((x) => x.nome === nome);
+    return b ? b.taxa : taxaOutros();
   }
 
   /* ---------------------------------------------------------
@@ -1016,7 +1189,7 @@
     if (state.cart.length === 0) {
       // (a mensagem é recriada aqui: antes ela era um elemento fixo que sumia quando entrava o 1º item)
       container.innerHTML = '<p class="carrinho-vazio" id="carrinhoVazioMsg">Seu carrinho está vazio. Que tal um açaí agora?</p>';
-      $("#btnIrCheckout").disabled = true;
+      atualizarBotaoCheckout();
     } else {
       container.innerHTML = state.cart
         .map(
@@ -1041,7 +1214,7 @@
         </div>`
         )
         .join("");
-      $("#btnIrCheckout").disabled = false;
+      atualizarBotaoCheckout();
     }
 
     container.querySelectorAll(".item-carrinho").forEach((el) => {
@@ -1124,6 +1297,7 @@
 
   function abrirCheckout() {
     if (state.cart.length === 0) return;
+    if (lojaBloqueada()) { toast(state.lojaStatus.mensagem); return; }
     renderResumoCheckout();
     $("#checkoutModalOverlay").classList.add("aberto");
     fecharCarrinhoDrawer();
@@ -1151,7 +1325,7 @@
       const blocoOutro = $("#blocoOutroBairro");
 
       if (valor === "__outro__") {
-        state.entrega.bairro = { nome: null, taxa: CONFIG.ENTREGA.taxaDistante };
+        state.entrega.bairro = { nome: null, taxa: taxaOutros() };
         blocoOutro.hidden = false;
       } else if (valor) {
         state.entrega.bairro = { nome: valor, taxa: taxaDoBairro(valor) };
@@ -1361,7 +1535,7 @@
       <p class="acomp-msg">${esc(msg)}</p>
       ${lista}
       ${status === "novo" ? '<p class="acomp-nota">Se ainda não enviou a mensagem no WhatsApp, envie para a loja ver seu pedido mais rápido.</p>' : ""}
-      <a class="btn btn-ghost acomp-whats" href="https://wa.me/${esc(CONFIG.WHATSAPP_NUMBER)}" target="_blank" rel="noopener">Falar com a loja no WhatsApp</a>
+      <a class="btn btn-ghost acomp-whats" href="https://wa.me/${esc(numeroWhats())}" target="_blank" rel="noopener">Falar com a loja no WhatsApp</a>
       <p class="acomp-nota">Pedido #${esc(p.numero)} · esta tela atualiza sozinha${semConexao ? " (sem conexão agora, tentando de novo…)" : ""}</p>`;
     pill.textContent = "🧾 Pedido #" + p.numero + " · " + rotulo;
     pill.hidden = false;
@@ -1426,6 +1600,8 @@
   function initCheckoutSubmit() {
     $("#checkoutForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      atualizarEstadoLoja(); // (a página pode ter ficado aberta até a loja fechar)
+      if (lojaBloqueada()) { toast(state.lojaStatus.mensagem); return; }
 
       const nome = $("#campoNome").value.trim();
       const telefone = $("#campoTelefone").value.trim();
@@ -1455,7 +1631,7 @@
             toast("Informe o nome do seu bairro.");
             return;
           }
-          taxa = CONFIG.ENTREGA.taxaDistante;
+          taxa = taxaOutros();
         } else {
           nomeBairro = valorBairro;
           taxa = taxaDoBairro(valorBairro);
@@ -1652,6 +1828,9 @@
     initCheckoutSubmit();
     initCupom();
     initAcompanhamento();
+    atualizarEstadoLoja();
+    carregarLoja();
+    setInterval(atualizarEstadoLoja, 60000); // confere o horário a cada minuto
     initUiEvents();
     renderCart();
     initPromocoes();
