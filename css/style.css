@@ -524,3 +524,11 @@ button{ font-family: inherit; cursor:pointer; }
 .acomp-passos li.feito{ border-top-color: var(--verde-whats); color: var(--texto); }
 .acomp-passos li.atual{ border-top-color: var(--dourado); color: var(--texto); }
 @media (max-width: 520px){ .pill-acompanhar{ font-size: 13px; padding: 11px 14px; } }
+
+/* ---------- aviso de loja fechada ---------- */
+.banner-loja{
+  background: #7a1f2b; color: #fff; text-align: center; padding: 11px 16px;
+  font-weight: 600; font-size: 14.5px; line-height: 1.4;
+}
+.btn:disabled{ opacity: .55; cursor: not-allowed; }
+.b
