@@ -123,6 +123,15 @@
   .chips{ display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 4px; }
   .chip{ border:1.5px solid rgba(44,10,51,.25); background:#fff; border-radius:999px; padding:12px 18px; font-weight:700; font-size:15px; color: var(--texto); }
   .chip:hover{ border-color: var(--roxo-vivo); color: var(--roxo-vivo); }
+  .card-loja{ border:1.5px solid var(--linha); border-radius:14px; padding:14px 16px; margin-bottom:14px; }
+  .card-loja h3{ margin:0 0 8px; }
+  .linha-horario{ display:grid; grid-template-columns: 70px minmax(0,1fr) minmax(0,1fr); gap:6px; align-items:center; margin:6px 0; font-size:13.5px; }
+  .linha-horario input[type="time"]{ width:100%; min-width:0; box-sizing:border-box; padding:8px 10px; border-radius:9px; border:1.5px solid rgba(44,10,51,.2); font-size:14px; font-family:inherit; }
+  .scroll-bairros{ max-height:420px; overflow:auto; border:1px solid var(--linha); border-radius:10px; padding:0 10px; margin-top:8px; }
+  .status-loja{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+  .status-loja .aberta{ color:#1b6f43; font-weight:700; } .status-loja .fechada{ color:#9b2230; font-weight:700; }
+  .lote{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:13px; margin-top:10px; }
+  .lote select, .lote input{ padding:7px 9px; border-radius:9px; border:1.5px solid rgba(44,10,51,.2); font-size:13.5px; font-family:inherit; }
   small.nota{ display:block; font-size:12px; color: var(--suave); margin-top:4px; }
   .promo-valor{ display:flex; align-items:center; gap:6px; margin-top:6px; font-size:12px; color: var(--suave); }
   .promo-valor input{ width:80px; padding:6px 8px; border-radius:8px; border:1.5px solid rgba(44,10,51,.2); font-size:13px; }
@@ -161,6 +170,7 @@
     <button type="button" data-aba="categorias">Categorias</button>
     <button type="button" data-aba="promocoes">Promoções</button>
     <button type="button" data-aba="cupons">Cupons</button>
+    <button type="button" data-aba="loja">Loja</button>
   </nav>
   <div class="aviso" id="aviso" aria-live="polite"></div>
   <div class="pagina"><div class="painel" id="conteudo"></div></div>
@@ -180,7 +190,7 @@
   const CHAVE_SESSAO = "tiburcioPainelSessao";
   const PREFIXO_FOTOS = SUPABASE_URL + "/storage/v1/object/public/" + BUCKET + "/";
 
-  let dados = { categorias: [], produtos: [], grupos: [], opcoes: [], vinculos: [], promocoes: [], cupons: [], cuponsOk: false, usos: [], pedidos: [], pedidosOk: true };
+  let dados = { categorias: [], produtos: [], grupos: [], opcoes: [], vinculos: [], promocoes: [], cupons: [], cuponsOk: false, usos: [], pedidos: [], pedidosOk: true, loja: null, lojaOk: false, bairros: [] };
   let abaAtual = "pedidos";
   let papel = "dono"; // "dono" vê tudo; "cozinha" vê só os pedidos
   let form = null; // formulário aberto na janela
@@ -325,6 +335,7 @@
       cuponsOk: cupons.ok,
       cupons: cupons.linhas.sort((a, b) => String(a.codigo).localeCompare(String(b.codigo))),
       usos: usos.linhas.sort((a, b) => String(b.usado_em).localeCompare(String(a.usado_em))),
+      bairros: (await opcional("bairros")).linhas.sort(porOrdem),
     });
   }
 
@@ -875,6 +886,7 @@
       aplicarPapel();
       if (papel !== "cozinha") await carregarTudo();
       try { await carregarPedidos(); } catch (e) { /* tenta de novo no próximo ciclo */ }
+      await carregarLoja();
       registrarPedidosVistos();
       renderAba();
       iniciarPollingPedidos();
@@ -884,7 +896,7 @@
 
   function renderAba() {
     document.querySelectorAll("#abas [data-aba]").forEach((b) => b.classList.toggle("ativa", b.dataset.aba === abaAtual));
-    const mapa = { produtos: renderProdutos, complementos: renderComplementos, categorias: renderCategorias, promocoes: renderPromocoes, cupons: renderCupons, pedidos: renderPedidos };
+    const mapa = { produtos: renderProdutos, complementos: renderComplementos, categorias: renderCategorias, promocoes: renderPromocoes, cupons: renderCupons, pedidos: renderPedidos, loja: renderLoja };
     (mapa[abaAtual] || renderProdutos)();
   }
 
@@ -1067,11 +1079,12 @@
   }
 
   function assinaturaPedidos() {
-    return dados.pedidos.map((p) => p.id + ":" + p.status + ":" + (p.estimativa_minutos || "")).join("|") + "#" + dados.pedidosOk;
+    return dados.pedidos.map((p) => p.id + ":" + p.status + ":" + (p.estimativa_minutos || "")).join("|") + "#" + dados.pedidosOk + "#" + (dados.loja ? dados.loja.fechada_manual : "-");
   }
   async function atualizarPedidos() {
     if (el("app").hidden) return;
     try { await carregarPedidos(); } catch (e) { return; } // sem conexão: mantém o que já está na tela
+    await carregarLoja();
     const novos = dados.pedidos.filter((p) => p.status === "novo" && !idsPedidosConhecidos.has(p.id));
     dados.pedidos.forEach((p) => idsPedidosConhecidos.add(p.id));
     atualizarContadorPedidos();
@@ -1161,7 +1174,7 @@
     const total = hoje.reduce((s, p) => s + Number(p.total || 0), 0);
 
     let html = '<div class="barra-pedidos"><span class="resumo-dia">' + (papel === "cozinha" ? "Fila de pedidos" : "Hoje: " + hoje.length + " pedido(s) · " + brl(total)) + ' · atualizado às ' + hora(new Date().toISOString()) + "</span>" +
-      '<span><button type="button" class="btn-mini" data-acao="alternar-som">' + (somLigado() ? "🔔 Som ligado" : "🔕 Som desligado") + '</button> <button type="button" class="btn-mini" data-acao="alternar-tela">' + (wakeLock ? "📱 Tela ligada: sim" : "📱 Tela ligada: não") + '</button> <button type="button" class="btn-mini" data-acao="atualizar-pedidos">↻ Atualizar</button></span></div>';
+      '<span><button type="button" class="btn-mini" data-acao="alternar-som">' + (somLigado() ? "🔔 Som ligado" : "🔕 Som desligado") + '</button> <button type="button" class="btn-mini" data-acao="alternar-tela">' + (wakeLock ? "📱 Tela ligada: sim" : "📱 Tela ligada: não") + '</button> <button type="button" class="btn-mini" data-acao="atualizar-pedidos">↻ Atualizar</button> ' + htmlBotaoLoja() + '</span></div>';
     const secao = (titulo, lista, vazio) => '<h2 class="sec-pedidos">' + titulo + " (" + lista.length + ")</h2>" + (lista.length ? lista.map(htmlPedido).join("") : (vazio ? '<p class="vazio">' + vazio + "</p>" : ""));
     html += secao("Novos", novos, "Nenhum pedido novo.");
     html += secao("Em preparo", preparo, "");
@@ -1190,6 +1203,275 @@
       (p && p.cupom_codigo ? '<p class="dica">Este pedido usou o cupom ' + esc(p.cupom_codigo) + ': o uso será devolvido ao cliente.</p>' : "") +
       '<div class="rodape-modal"><button type="button" class="btn-sec" data-acao="cancelar-modal">Voltar</button>' +
       '<button type="button" class="btn-perigo" id="btnSalvarModal" data-acao="confirmar-recusa">Confirmar</button></div>');
+  }
+
+  // <loja-horario>
+  const DIAS_NOME = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+  const DIAS_CURTO = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
+  function paraMinutos(hhmm) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || ""));
+    if (!m) return null;
+    const h = Number(m[1]), min = Number(m[2]);
+    return h > 23 || min > 59 ? null : h * 60 + min;
+  }
+  function horaCurta(hhmm) {
+    const m = paraMinutos(hhmm);
+    if (m === null) return "";
+    const min = m % 60;
+    return Math.floor(m / 60) + "h" + (min ? String(min).padStart(2, "0") : "");
+  }
+  const entradaDoDia = (horarios, dia) => (Array.isArray(horarios) ? horarios : []).find((h) => Number(h.dia) === dia) || null;
+
+  function intervaloDoDia(h) {
+    if (!h || !h.aberto) return null;
+    const a = paraMinutos(h.abre), f = paraMinutos(h.fecha);
+    return a === null || f === null ? null : { a, f };
+  }
+
+  // agora = { dia: 0 (domingo) a 6, minutos: 0 a 1439 }, no horário de Brasília
+  function statusLoja(loja, agora) {
+    const padrao = "Estamos fechados no momento.";
+    if (!loja) return { aberta: true, motivo: null, mensagem: "" };
+    const personalizada = String(loja.mensagem_fechada || "").trim();
+    if (loja.fechada_manual) return { aberta: false, motivo: "manual", mensagem: personalizada || padrao };
+    if (!loja.usar_horarios) return { aberta: true, motivo: null, mensagem: "" };
+
+    const hoje = intervaloDoDia(entradaDoDia(loja.horarios, agora.dia));
+    const ontem = intervaloDoDia(entradaDoDia(loja.horarios, (agora.dia + 6) % 7));
+    let aberta = false;
+    if (hoje) {
+      if (hoje.a === hoje.f) aberta = true;                                   // mesmo horário: aberto o dia todo
+      else if (hoje.a < hoje.f) aberta = agora.minutos >= hoje.a && agora.minutos < hoje.f;
+      else aberta = agora.minutos >= hoje.a;                                  // vira a noite: a parte de hoje
+    }
+    if (!aberta && ontem && ontem.a > ontem.f) aberta = agora.minutos < ontem.f; // vira a noite: a parte de ontem
+    if (aberta) return { aberta: true, motivo: null, mensagem: "" };
+
+    let proxima = "";
+    for (let k = 0; k <= 7 && !proxima; k++) {
+      const dia = (agora.dia + k) % 7;
+      const iv = intervaloDoDia(entradaDoDia(loja.horarios, dia));
+      if (!iv) continue;
+      if (k === 0 && iv.a <= agora.minutos) continue;
+      const hora = horaCurta(iv.a === iv.f ? "00:00" : entradaDoDia(loja.horarios, dia).abre);
+      proxima = k === 0 ? "hoje às " + hora : k === 1 ? "amanhã às " + hora : DIAS_NOME[dia] + " às " + hora;
+    }
+    return { aberta: false, motivo: "horario", mensagem: (personalizada || padrao) + (proxima ? " Abrimos " + proxima + "." : "") };
+  }
+
+  // "Seg a Sex: 12h às 22h · Sáb e Dom: 12h às 23h"
+  function resumoHorarios(horarios) {
+    const ordem = [1, 2, 3, 4, 5, 6, 0];
+    const chave = (h) => (h && h.aberto && intervaloDoDia(h) ? horaCurta(h.abre) + " às " + horaCurta(h.fecha) : "fechado");
+    const segmentos = [];
+    ordem.forEach((dia) => {
+      const k = chave(entradaDoDia(horarios, dia));
+      const ultimo = segmentos[segmentos.length - 1];
+      if (ultimo && ultimo.k === k) ultimo.dias.push(dia);
+      else segmentos.push({ k, dias: [dia] });
+    });
+    if (segmentos.length === 1) return segmentos[0].k === "fechado" ? "" : "Todos os dias: " + segmentos[0].k;
+    const nomeDias = (d) => (d.length === 1 ? DIAS_CURTO[d[0]] : d.length === 2 ? DIAS_CURTO[d[0]] + " e " + DIAS_CURTO[d[1]] : DIAS_CURTO[d[0]] + " a " + DIAS_CURTO[d[d.length - 1]]);
+    return segmentos.map((s) => nomeDias(s.dias) + ": " + s.k).join(" · ");
+  }
+  // </loja-horario>
+
+  // Dia da semana e hora em Brasília, não importa a hora do aparelho do cliente
+  function agoraBR() {
+    const partes = new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", weekday: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+    const p = (t) => (partes.find((x) => x.type === t) || {}).value;
+    const dia = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].indexOf(String(p("weekday")).toLowerCase());
+    return { dia: dia < 0 ? 0 : dia, minutos: Number(p("hour")) * 60 + Number(p("minute")) };
+  }
+
+  /* ---------------- loja: aberta/fechada, horário, WhatsApp, bairros ---------------- */
+  let lojaForm = null;
+
+  async function carregarLoja() {
+    try {
+      const d = await rest("GET", "configuracoes", "?select=*");
+      dados.loja = Array.isArray(d) && d[0] ? d[0] : null;
+      dados.lojaOk = true;
+    } catch (e) {
+      if (e.status === 404) { dados.loja = null; dados.lojaOk = false; }
+    }
+  }
+  const statusAtualDaLoja = () => statusLoja(dados.loja, agoraBR());
+
+  async function definirLojaFechada(fechada) {
+    const r = await api("POST", "/rest/v1/rpc/definir_loja_fechada", { p_fechada: !!fechada, p_mensagem: null });
+    if (!r || r.ok !== true) throw new Error((r && r.motivo) || "Não consegui mudar a situação da loja.");
+    await carregarLoja();
+  }
+  function htmlBotaoLoja() {
+    if (!dados.lojaOk) return "";
+    const st = statusAtualDaLoja();
+    if (st.aberta) return '<button type="button" class="btn-mini" data-acao="alternar-loja">🟢 Loja aberta · Fechar agora</button>';
+    if (st.motivo === "manual") return '<button type="button" class="btn-mini" data-acao="alternar-loja">🔴 Loja fechada · Reabrir</button>';
+    return '<span class="badge" title="O horário de funcionamento está fechando a loja">🔴 Fechada pelo horário</span>';
+  }
+
+  const ORDEM_SEMANA = [1, 2, 3, 4, 5, 6, 0];
+  function novoFormLoja(l) {
+    const base = l || {};
+    const horarios = [0, 1, 2, 3, 4, 5, 6].map((dia) => {
+      const e = entradaDoDia(base.horarios, dia) || { aberto: true, abre: "12:00", fecha: "22:00" };
+      return { dia, aberto: e.aberto !== false, abre: String(e.abre || "12:00").slice(0, 5), fecha: String(e.fecha || "22:00").slice(0, 5) };
+    });
+    return {
+      whatsapp: base.whatsapp || "",
+      mensagem: base.mensagem_fechada || "",
+      modo: base.modo_fechado === "avisar" ? "avisar" : "bloquear",
+      usar: !!base.usar_horarios,
+      horarios,
+      aceitaOutros: base.aceita_outros !== false,
+      taxaOutros: base.taxa_outros !== null && base.taxa_outros !== undefined ? String(base.taxa_outros).replace(".", ",") : "8",
+      textoTaxas: base.texto_taxas || "",
+      busca: "",
+      loteDe: "",
+      lotePara: "",
+    };
+  }
+
+  async function salvarLojaCompleta(f) {
+    const zap = String(f.whatsapp || "").replace(/\D/g, "");
+    if (zap && (zap.length < 12 || zap.length > 15)) throw new Error("O WhatsApp precisa ter o código do país e o DDD, por exemplo 5527999998888 (ou deixe vazio para manter o número atual do site).");
+    const taxa = lerPreco(f.taxaOutros);
+    if (taxa === null) throw new Error("Digite a taxa dos outros bairros, por exemplo 8 (ou 0 para grátis).");
+    if (String(f.mensagem || "").length > 200) throw new Error("A mensagem de loja fechada pode ter até 200 letras.");
+    const horarios = f.horarios.map((h) => ({ dia: h.dia, aberto: !!h.aberto, abre: h.abre || "12:00", fecha: h.fecha || "22:00" }));
+    if (f.usar) {
+      horarios.forEach((h) => {
+        if (!h.aberto) return;
+        if (paraMinutos(h.abre) === null || paraMinutos(h.fecha) === null) throw new Error("Confira o horário de " + DIAS_NOME[h.dia] + ": preencha a hora de abrir e a de fechar.");
+        if (paraMinutos(h.abre) === paraMinutos(h.fecha)) throw new Error("Em " + DIAS_NOME[h.dia] + " a hora de abrir e a de fechar são iguais. Use horários diferentes (se fechar depois da meia-noite, tudo bem).");
+      });
+    }
+    // (o botão "Fechar agora" é separado: salvar aqui não mexe nele)
+    await atualizar("configuracoes", "id", 1, {
+      whatsapp: zap || null,
+      mensagem_fechada: String(f.mensagem || "").trim() || null,
+      modo_fechado: f.modo === "avisar" ? "avisar" : "bloquear",
+      usar_horarios: !!f.usar,
+      horarios,
+      aceita_outros: !!f.aceitaOutros,
+      taxa_outros: taxa,
+      texto_taxas: String(f.textoTaxas || "").trim() || null,
+    });
+  }
+
+  function renderListaBairros() {
+    const alvo = el("listaBairrosAdmin");
+    if (!alvo) return;
+    const busca = String((lojaForm && lojaForm.busca) || "").trim().toLowerCase();
+    const lista = dados.bairros.filter((b) => !busca || String(b.nome).toLowerCase().includes(busca));
+    alvo.innerHTML = lista.length ? lista.map((b) =>
+      '<div class="linha"><div class="info"><strong>' + esc(b.nome) + '</strong><small>' + (Number(b.taxa) === 0 ? "Entrega grátis" : brl(b.taxa)) + (b.grupo ? " · " + esc(b.grupo) : "") + (b.ativo === false ? " · fora da lista" : "") + "</small></div>" +
+      '<div class="acoes">' + interruptor("bairro-ativo", b.id, b.ativo !== false) + '<button type="button" class="btn-mini" data-acao="editar-bairro" data-id="' + esc(b.id) + '">Editar</button></div></div>').join("")
+      : '<p class="vazio">Nenhum bairro encontrado.</p>';
+  }
+
+  function renderLoja() {
+    if (!dados.lojaOk) {
+      el("conteudo").innerHTML = '<p class="vazio">As configurações da loja ainda não foram ativadas. Rode o SQL da etapa 5 no Supabase e recarregue esta página.</p>';
+      return;
+    }
+    if (!lojaForm) lojaForm = novoFormLoja(dados.loja);
+    const f = lojaForm;
+    const st = statusAtualDaLoja();
+    const taxasDistintas = [...new Set(dados.bairros.map((b) => Number(b.taxa)))].sort((a, b) => a - b);
+    let horas = "";
+    ORDEM_SEMANA.forEach((d) => {
+      const h = f.horarios[d];
+      horas += '<div class="linha-horario"><label class="check" style="margin:0"><input type="checkbox" data-campo="loja-dia-aberto" data-i="' + d + '"' + (h.aberto ? " checked" : "") + "> " + esc(DIAS_CURTO[d]) + "</label>" +
+        '<input type="time" data-campo="loja-dia-abre" data-i="' + d + '" value="' + esc(h.abre) + '"' + (h.aberto ? "" : " disabled") + ">" +
+        '<input type="time" data-campo="loja-dia-fecha" data-i="' + d + '" value="' + esc(h.fecha) + '"' + (h.aberto ? "" : " disabled") + "></div>";
+    });
+    el("conteudo").innerHTML =
+      '<div class="card-loja"><div class="status-loja"><span class="' + (st.aberta ? "aberta" : "fechada") + '">' + (st.aberta ? "🟢 A loja está aberta agora" : "🔴 " + esc(st.mensagem)) + "</span>" + htmlBotaoLoja() + "</div>" +
+        '<p class="dica" style="margin:8px 0 0">"Fechar agora" vale até você reabrir. O horário abaixo abre e fecha sozinho, sem você precisar clicar.</p></div>' +
+
+      '<div class="card-loja"><h3>Horário de funcionamento</h3>' +
+        '<label class="check"><input type="checkbox" data-campo="loja-usar"' + (f.usar ? " checked" : "") + "> Abrir e fechar a loja sozinha pelo horário</label>" +
+        '<p class="dica">Horário de Brasília. Se a loja fecha depois da meia-noite (ex.: das 18:00 à 01:00), é só colocar assim. Desmarque o dia em que a loja não abre.</p>' +
+        '<div class="linha-horario" style="font-weight:700;font-size:12px;color:var(--suave)"><span>Dia</span><span>Abre</span><span>Fecha</span></div>' + horas +
+        '<div class="campo" style="margin-top:12px">Quando a loja estiver fechada' +
+          '<label class="check"><input type="radio" name="modoFechado" data-campo="loja-modo" value="bloquear"' + (f.modo === "bloquear" ? " checked" : "") + "> Não deixar o cliente finalizar pedidos (só avisar na tela)</label>" +
+          '<label class="check"><input type="radio" name="modoFechado" data-campo="loja-modo" value="avisar"' + (f.modo === "avisar" ? " checked" : "") + "> Só avisar, mas ainda deixar pedir (pedido pra mais tarde)</label></div>" +
+        '<label class="campo">Recado pro cliente (opcional)<input type="text" maxlength="200" placeholder="Estamos fechados no momento." data-campo="loja-mensagem" value="' + esc(f.mensagem) + '"><small class="nota">Quando a loja fecha pelo horário, o site acrescenta sozinho "Abrimos amanhã às 12h".</small></label></div>' +
+
+      '<div class="card-loja"><h3>WhatsApp da loja</h3><label class="campo">Número (com 55 e o DDD)<input type="text" inputmode="numeric" placeholder="ex.: 5527999998888 (vazio = manter o número atual do site)" data-campo="loja-whatsapp" value="' + esc(f.whatsapp) + '"></label></div>' +
+
+      '<div class="card-loja"><h3>Entrega: taxas e texto</h3>' +
+        '<label class="check"><input type="checkbox" data-campo="loja-aceita-outros"' + (f.aceitaOutros ? " checked" : "") + "> Aceitar bairros que não estão na lista (o cliente digita o nome)</label>" +
+        '<label class="campo">Taxa dos outros bairros (R$)<input type="text" inputmode="decimal" data-campo="loja-taxa-outros" value="' + esc(f.taxaOutros) + '"></label>' +
+        '<label class="campo">Texto das taxas que aparece no checkout (opcional)<input type="text" maxlength="240" placeholder="Região 5: entrega grátis. Demais regiões: R$ 8,00." data-campo="loja-texto-taxas" value="' + esc(f.textoTaxas) + '"><small class="nota">Se mudar as taxas, atualize este texto. Vazio = o texto que já está no site.</small></label></div>' +
+
+      '<div class="rodape-modal" style="margin:0 0 18px"><button type="button" class="btn" id="btnSalvarLoja" data-acao="salvar-loja">Salvar alterações da loja</button></div>' +
+
+      '<div class="card-loja"><h3>Bairros atendidos e taxas</h3><div class="barra-pedidos" style="margin:0"><input type="text" class="campo-texto" style="max-width:240px;padding:9px 12px;border:1.5px solid rgba(44,10,51,.2);border-radius:10px;font-size:14px" placeholder="Buscar bairro…" data-campo="loja-busca" value="' + esc(f.busca) + '">' +
+        '<button type="button" class="btn" data-acao="novo-bairro">+ Novo bairro</button></div>' +
+        '<div class="lote">Mudar a taxa de todos os bairros que custam <select data-campo="loja-lote-de">' + taxasDistintas.map((t) => '<option value="' + t + '"' + (String(f.loteDe) === String(t) ? " selected" : "") + ">" + (t === 0 ? "grátis" : brl(t)) + "</option>").join("") +
+        '</select> para R$ <input type="text" inputmode="decimal" size="6" data-campo="loja-lote-para" placeholder="0" value="' + esc(f.lotePara) + '"> <button type="button" class="btn-mini" data-acao="aplicar-lote">Aplicar</button></div>' +
+        '<div class="scroll-bairros" id="listaBairrosAdmin"></div></div>';
+    renderListaBairros();
+  }
+
+  function renderModalBairro() {
+    const f = form;
+    abrirModal("<h2>" + (f.id ? "Editar bairro" : "Novo bairro") + '</h2><p class="erro" id="erroModal" hidden></p>' +
+      '<label class="campo">Nome do bairro<input type="text" maxlength="60" data-campo="bairro-nome" value="' + esc(f.nome) + '"></label>' +
+      '<label class="campo">Taxa de entrega (R$, 0 = grátis)<input type="text" inputmode="decimal" data-campo="bairro-taxa" value="' + esc(f.taxa) + '"></label>' +
+      '<label class="campo">Grupo (título na lista do cliente)<input type="text" maxlength="60" list="gruposBairros" data-campo="bairro-grupo" value="' + esc(f.grupo) + '"></label>' +
+      '<datalist id="gruposBairros">' + [...new Set(dados.bairros.map((b) => b.grupo).filter(Boolean))].map((g) => '<option value="' + esc(g) + '">').join("") + "</datalist>" +
+      '<label class="check"><input type="checkbox" data-campo="bairro-ativo"' + (f.ativo ? " checked" : "") + "> Aparece na lista do cliente</label>" +
+      '<div class="rodape-modal">' + (f.id ? '<button type="button" class="btn-perigo esq" data-acao="excluir-bairro">Excluir</button>' : "") +
+        '<button type="button" class="btn-sec" data-acao="cancelar-modal">Cancelar</button>' +
+        '<button type="button" class="btn" id="btnSalvarModal" data-acao="salvar-bairro">Salvar</button></div>');
+  }
+  async function salvarBairroCompleto(f) {
+    const nome = String(f.nome || "").trim();
+    if (!nome) throw new Error("Digite o nome do bairro.");
+    const taxa = lerPreco(f.taxa);
+    if (taxa === null) throw new Error("Digite a taxa de entrega, por exemplo 4 (ou 0 para grátis).");
+    const outro = dados.bairros.find((b) => b.id !== f.id && String(b.nome).trim().toLowerCase() === nome.toLowerCase());
+    if (outro) throw new Error("Já existe um bairro chamado " + outro.nome + ".");
+    const corpo = { nome, taxa, grupo: String(f.grupo || "").trim() || null, ativo: !!f.ativo };
+    if (!f.id) {
+      const id = idUnico(slug(nome), new Set(dados.bairros.map((b) => b.id)));
+      await inserir("bairros", Object.assign({ id, ordem: proximaOrdem(dados.bairros) }, corpo));
+      f.id = id;
+    } else {
+      await atualizar("bairros", "id", f.id, corpo);
+    }
+  }
+  async function aplicarLoteTaxa(de, para) {
+    const nova = lerPreco(para);
+    if (nova === null) throw new Error("Digite a nova taxa, por exemplo 5 (ou 0 para grátis).");
+    if (nova === Number(de)) throw new Error("A nova taxa é igual à atual.");
+    await atualizar("bairros", "taxa", de, { taxa: nova });
+  }
+
+  function campoLoja(t, c) {
+    if (!lojaForm) return;
+    const i = Number(t.dataset.i);
+    switch (c) {
+      case "loja-usar": lojaForm.usar = t.checked; break;
+      case "loja-modo": lojaForm.modo = t.value; break;
+      case "loja-mensagem": lojaForm.mensagem = t.value; break;
+      case "loja-whatsapp": lojaForm.whatsapp = t.value; break;
+      case "loja-aceita-outros": lojaForm.aceitaOutros = t.checked; break;
+      case "loja-taxa-outros": lojaForm.taxaOutros = t.value; break;
+      case "loja-texto-taxas": lojaForm.textoTaxas = t.value; break;
+      case "loja-busca": lojaForm.busca = t.value; renderListaBairros(); break;
+      case "loja-lote-de": lojaForm.loteDe = t.value; break;
+      case "loja-lote-para": lojaForm.lotePara = t.value; break;
+      case "loja-dia-aberto": lojaForm.horarios[i].aberto = t.checked; document.querySelectorAll('[data-campo="loja-dia-abre"][data-i="' + i + '"], [data-campo="loja-dia-fecha"][data-i="' + i + '"]').forEach((x) => { x.disabled = !t.checked; }); break;
+      case "loja-dia-abre": lojaForm.horarios[i].abre = t.value; break;
+      case "loja-dia-fecha": lojaForm.horarios[i].fecha = t.value; break;
+      default: break;
+    }
   }
 
   /* ---------------- janela (modal) ---------------- */
@@ -1561,6 +1843,39 @@
     },
     "atualizar-pedidos": async () => { await carregarPedidos(); atualizarContadorPedidos(); renderPedidos(); },
 
+    "alternar-loja": async () => {
+      const st = statusAtualDaLoja();
+      if (st.aberta && !confirm("Fechar a loja agora? O site avisa os clientes" + (dados.loja && dados.loja.modo_fechado === "avisar" ? "." : " e não aceita novos pedidos até você reabrir."))) return;
+      await definirLojaFechada(st.aberta);
+      renderAba();
+      avisar(st.aberta ? "🔴 Loja fechada. O site já avisa os clientes." : "🟢 Loja reaberta.");
+    },
+    "salvar-loja": async () => {
+      const botao = el("btnSalvarLoja");
+      botao.disabled = true; botao.textContent = "Salvando…";
+      try { await salvarLojaCompleta(lojaForm); await carregarLoja(); lojaForm = null; renderAba(); avisar("✅ Loja salva. O site já usa os novos dados."); }
+      catch (err) { avisar(erroTexto(err), true); botao.disabled = false; botao.textContent = "Salvar alterações da loja"; }
+    },
+    "novo-bairro": () => { form = { tipo: "bairro", id: null, nome: "", taxa: "", grupo: "", ativo: true }; renderModalBairro(); },
+    "editar-bairro": (id) => { const b = dados.bairros.find((x) => x.id === id); form = { tipo: "bairro", id, nome: b.nome, taxa: String(b.taxa).replace(".", ","), grupo: b.grupo || "", ativo: b.ativo !== false }; renderModalBairro(); },
+    "salvar-bairro": async () => { if (await comBotaoOcupado(() => salvarBairroCompleto(form))) { await carregarTudo(); fecharModal(); renderAba(); avisar("✅ Bairro salvo."); } },
+    "excluir-bairro": async () => {
+      if (!confirm("Excluir este bairro? Se for só pra tirar da lista por um tempo, é melhor desmarcar \"Aparece na lista\".")) return;
+      const id = form.id;
+      if (await comBotaoOcupado(() => apagar("bairros", "?id=eq." + enc(id)))) { await carregarTudo(); fecharModal(); renderAba(); avisar("Bairro excluído."); }
+    },
+    "aplicar-lote": async () => {
+      const de = document.querySelector('[data-campo="loja-lote-de"]').value;
+      const para = document.querySelector('[data-campo="loja-lote-para"]').value;
+      const nova = lerPreco(para);
+      if (nova === null) throw new Error("Digite a nova taxa, por exemplo 5 (ou 0 para grátis).");
+      const qtd = dados.bairros.filter((b) => Number(b.taxa) === Number(de)).length;
+      if (!confirm("Mudar a taxa de " + qtd + " bairro(s) de " + (Number(de) === 0 ? "grátis" : brl(de)) + " para " + (nova === 0 ? "grátis" : brl(nova)) + "?")) return;
+      await aplicarLoteTaxa(de, para);
+      await carregarTudo(); lojaForm = null; renderAba();
+      avisar("✅ Taxas atualizadas. Lembre de conferir o texto das taxas.");
+    },
+
     "cancelar-modal": () => fecharModal(),
     "salvar-produto": async () => { if (await comBotaoOcupado(() => salvarProdutoCompleto(form))) await depoisDeSalvar("✅ Produto salvo."); },
     "salvar-categoria": async () => { if (await comBotaoOcupado(() => salvarCategoriaCompleta(form))) await depoisDeSalvar("✅ Categoria salva."); },
@@ -1608,6 +1923,7 @@
   // campos de texto e caixas de marcar: só guardam o valor (não redesenham a janela)
   document.addEventListener("input", (e) => {
     const t = e.target, c = t.dataset && t.dataset.campo;
+    if (c && c.startsWith("loja-")) { campoLoja(t, c); return; }
     if (!c || !form) return;
     const i = Number(t.dataset.i);
     switch (c) {
@@ -1647,6 +1963,10 @@
       }
       case "cupom-um-tel": form.umPorTelefone = t.checked; break;
       case "recusa-outro": form.outro = t.value; break;
+      case "bairro-nome": form.nome = t.value; break;
+      case "bairro-taxa": form.taxa = t.value; break;
+      case "bairro-grupo": form.grupo = t.value; break;
+      case "bairro-ativo": form.ativo = t.checked; break;
       case "promo-alvo-brinde": if (t.checked) form.alvosBrinde.add(t.dataset.id); else form.alvosBrinde.delete(t.dataset.id); break;
       default: break;
     }
@@ -1655,7 +1975,8 @@
   document.addEventListener("change", async (e) => {
     const t = e.target, c = t.dataset && t.dataset.campo, tog = t.dataset && t.dataset.toggle;
     try {
-      if (tog === "produto-ativo") { await alternarAtivo("produtos", "ativo", t.dataset.id, t.checked); await carregarTudo(); renderAba(); avisar("✅ Salvo."); }
+      if (tog === "bairro-ativo") { await alternarAtivo("bairros", "ativo", t.dataset.id, t.checked); await carregarTudo(); renderListaBairros(); avisar("✅ Salvo."); }
+      else if (tog === "produto-ativo") { await alternarAtivo("produtos", "ativo", t.dataset.id, t.checked); await carregarTudo(); renderAba(); avisar("✅ Salvo."); }
       else if (tog === "categoria-ativa") { await alternarAtivo("categorias", "ativa", t.dataset.id, t.checked); await carregarTudo(); renderAba(); avisar("✅ Salvo."); }
       else if (tog === "promo-ativa") { await alternarAtivo("promocoes", "ativa", t.dataset.id, t.checked); await carregarTudo(); renderAba(); avisar("✅ Salvo! Já está valendo no site."); }
       else if (c === "promo-tipo" && form) { form.tipoPromo = t.value; if (t.value === "upgrade") form.escopo = "produtos"; renderModalPromocao(); }
